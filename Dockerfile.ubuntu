@@ -1,0 +1,87 @@
+# Security-hardened Dockerfile using latest Ubuntu LTS
+FROM ubuntu:22.04 AS builder
+
+# Prevent interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install security updates and build dependencies
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+        python3.11 \
+        python3.11-dev \
+        python3.11-venv \
+        python3-pip \
+        gcc \
+        libc6-dev \
+        libffi-dev \
+        libssl-dev \
+        pkg-config \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create virtual environment and install dependencies
+WORKDIR /app
+COPY requirements.txt .
+RUN python3.11 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+
+# Production stage with minimal runtime
+FROM ubuntu:22.04
+
+# Install only runtime dependencies and security updates
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+        python3.11 \
+        python3.11-venv \
+        ca-certificates \
+        curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create non-root user
+RUN groupadd -r -g 1001 appuser \
+    && useradd -r -u 1001 -g appuser -d /app -s /bin/bash appuser
+
+# Copy virtual environment from builder
+COPY --from=builder /opt/venv /opt/venv
+
+# Copy application code
+WORKDIR /app
+COPY --chown=appuser:appuser . .
+
+# Create cache directory
+RUN mkdir -p .cache \
+    && chown appuser:appuser .cache \
+    && chmod 700 .cache
+
+# Set environment variables
+ENV PATH="/opt/venv/bin:$PATH"
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Switch to non-root user
+USER appuser
+
+# Expose port
+EXPOSE 8501
+
+# Security labels
+LABEL security.base="ubuntu-22.04" \
+      security.updated="2025-01-31" \
+      maintainer="ipolens-team"
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl --fail --silent --max-time 5 http://localhost:8501/_stcore/health || exit 1
+
+# Run application
+CMD ["python", "-m", "streamlit", "run", "app.py", \
+     "--server.address", "0.0.0.0", \
+     "--server.port", "8501", \
+     "--server.headless", "true", \
+     "--server.enableCORS", "false", \
+     "--server.enableXsrfProtection", "true"]

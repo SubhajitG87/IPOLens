@@ -1,0 +1,50 @@
+# Ultimate security using Wolfi Linux (Chainguard's distro)
+FROM cgr.dev/chainguard/wolfi-base:latest AS builder
+
+# Install Python and build tools
+RUN apk add --no-cache \
+    python-3.12 \
+    py3.12-pip \
+    gcc \
+    musl-dev \
+    libffi-dev \
+    openssl-dev
+
+# Set working directory
+WORKDIR /app
+
+# Copy requirements and install dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir --user -r requirements.txt
+
+# Final stage with minimal Wolfi runtime
+FROM cgr.dev/chainguard/python:latest-dev
+
+# Copy Python packages
+COPY --from=builder /root/.local /home/nonroot/.local
+
+# Copy application
+COPY --chown=nonroot:nonroot . /app
+
+WORKDIR /app
+
+# Environment variables
+ENV PATH=/home/nonroot/.local/bin:$PATH
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Create cache directory
+USER root
+RUN mkdir -p /app/.cache && chown nonroot:nonroot /app/.cache && chmod 700 /app/.cache
+USER nonroot
+
+# Labels
+LABEL security.distro="wolfi" \
+      vulnerabilities="zero-cve"
+
+EXPOSE 8501
+
+ENTRYPOINT ["python", "-m", "streamlit", "run", "app.py", \
+           "--server.address", "0.0.0.0", \
+           "--server.port", "8501", \
+           "--server.headless", "true"]
